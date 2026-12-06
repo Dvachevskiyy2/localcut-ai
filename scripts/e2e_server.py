@@ -31,6 +31,7 @@ def main():
         ])
         if result.returncode:
             raise RuntimeError(result.stderr.decode("utf-8", "replace"))
+        ffmpeg_utils.make_thumbnail(source, pdir / "thumb.jpg", 1)
         db.create_project("Демонстрация студии", str(source), 12, 640, 360, 24, True, project_id)
         texts = ["Почему короткие видео удерживают внимание?", "Один инструмент помогает рассказать три истории.",
                  "Исправьте субтитры перед экспортом роликов."]

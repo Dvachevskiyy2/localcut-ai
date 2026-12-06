@@ -7,6 +7,7 @@ test("review, edit subtitles, select, export, and download", async ({ page }) =>
   await page.getByRole("button", { name: /Демонстрация студии/ }).click();
   await expect(page.getByRole("heading", { name: "Демонстрация студии" })).toBeVisible();
   await expect(page.locator(".segment-card")).toHaveCount(3);
+  await expect.poll(() => page.locator(".source-panel video").evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
   await page.screenshot({ path: "test-results/studio-desktop.png", fullPage: true });
 
   await page.getByRole("button", { name: "Текст и субтитры", exact: true }).click();
@@ -26,6 +27,7 @@ test("review, edit subtitles, select, export, and download", async ({ page }) =>
   await expect(page.locator(".studio-job.done")).toBeVisible({ timeout: 45_000 });
   await page.getByRole("button", { name: /^Готовые ролики/ }).click();
   await expect(page.locator(".output-card")).toHaveCount(1);
+  await expect.poll(() => page.locator(".output-card video").evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
   await expect(page.getByRole("link", { name: "SRT", exact: true })).toBeVisible();
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("link", { name: "Скачать ZIP · 1" }).click();

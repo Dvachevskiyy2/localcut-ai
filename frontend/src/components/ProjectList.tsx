@@ -10,6 +10,7 @@ interface Props {
 const STATUS_LABELS: Record<string, string> = {
   created: "Новый",
   processing: "Обработка",
+  review: "На проверке",
   done: "Готово",
   paused: "Пауза",
   error: "Ошибка",

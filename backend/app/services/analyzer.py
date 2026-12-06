@@ -144,8 +144,9 @@ def _clip_from_llm(item: dict[str, Any], transcript: dict[str, Any], min_duratio
         return None
     try:
         if "start_idx" in item and "end_idx" in item:
-            si = max(0, min(len(segs) - 1, int(item["start_idx"])))
-            ei = max(si, min(len(segs) - 1, int(item["end_idx"])))
+            si, ei = int(item["start_idx"]), int(item["end_idx"])
+            if not 0 <= si <= ei < len(segs):
+                return None
             start = float(segs[si]["start"])
             end = float(segs[ei]["end"])
         else:
@@ -153,9 +154,8 @@ def _clip_from_llm(item: dict[str, Any], transcript: dict[str, Any], min_duratio
             end = float(item.get("end", 0))
     except Exception:
         return None
-    total = float(transcript.get("duration") or segs[-1]["end"])
-    start, end = max(0, start), min(total, end)
-    if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+    if (not math.isfinite(start) or not math.isfinite(end) or end <= start
+            or start < float(segs[0]["start"]) or end > float(segs[-1]["end"])):
         return None
     dur = end - start
     if dur < min_duration or dur > max_duration:

@@ -186,7 +186,7 @@ def projects_list() -> list[dict[str, Any]]:
 
 
 @router.post("/projects")
-async def create_project(
+def create_project(
     file: UploadFile = File(...),
     name: str = Form(""),
 ) -> dict[str, Any]:
@@ -203,7 +203,7 @@ async def create_project(
         with target.open("wb") as out:
             shutil.copyfileobj(file.file, out, length=1024 * 1024)
     finally:
-        await file.close()
+        file.file.close()
 
     info = ffmpeg_utils.probe(target)
     if not info.has_video:
@@ -281,6 +281,14 @@ def update_segment(segment_id: str, update: SegmentUpdate) -> dict[str, Any]:
     seg = db.get_segment(segment_id)
     if not seg:
         raise HTTPException(404, "Фрагмент не найден")
+    with _edit(seg["project_id"]):
+        return _update_segment_values(segment_id, update)
+
+
+def _update_segment_values(segment_id: str, update: SegmentUpdate) -> dict[str, Any]:
+    seg = db.get_segment(segment_id)
+    if not seg:
+        raise HTTPException(404, "Фрагмент не найден")
     fields: dict[str, Any] = {}
     if update.selected is not None:
         fields["selected"] = int(update.selected)
@@ -305,10 +313,9 @@ def update_segment(segment_id: str, update: SegmentUpdate) -> dict[str, Any]:
     project = db.get_project(seg["project_id"])
     if project and project.get("duration") and end > project["duration"] + 0.05:
         raise HTTPException(400, "Конец фрагмента выходит за пределы видео")
-    with _edit(seg["project_id"]):
-        if start != seg["start"] or end != seg["end"]:
-            fields.update(status="pending" if fields.get("selected", seg["selected"]) else "skipped", output_path=None)
-        db.update_segment(segment_id, **fields)
+    if start != seg["start"] or end != seg["end"]:
+        fields.update(status="pending" if fields.get("selected", seg["selected"]) else "skipped", output_path=None)
+    db.update_segment(segment_id, **fields)
     return _decorate_segment(db.get_segment(segment_id))
 
 

@@ -89,6 +89,8 @@ def _render_one(job_id: str, project: dict[str, Any], seg: dict[str, Any],
         except (ValueError, OSError):
             pass
     db.update_segment(seg["id"], status="rendering", output_path=None)
+    # Never leave an old manifest paired with a newly replaced video after a crash.
+    manifest_path.unlink(missing_ok=True)
     try:
         keyframes = [[0, 0.5]]
         if frame_mode == "crop":
