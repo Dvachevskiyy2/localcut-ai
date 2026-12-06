@@ -1,0 +1,3 @@
+# CUDA runtime libraries for GPU transcription (Windows/Linux with NVIDIA GPU).
+# cuDNN is bundled with ctranslate2; cuBLAS + nvrtc are not.
+nvidia-cublas-cu12>=12.4
