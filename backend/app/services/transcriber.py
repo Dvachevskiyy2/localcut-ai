@@ -216,9 +216,11 @@ def transcribe(
             "compute_type": compute_type,
             "segments": result_segments,
         }
-        (project_dir / "transcript.json").write_text(
+        temporary = project_dir / "transcript.partial.json"
+        temporary.write_text(
             json.dumps(transcript, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        temporary.replace(project_dir / "transcript.json")
         on_progress(0.46, f"Готово: {len(result_segments)} фраз ({device})")
         return transcript
     finally:

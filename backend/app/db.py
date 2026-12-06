@@ -253,7 +253,7 @@ def update_job(job_id: str, **fields: Any) -> None:
 
 
 def request_cancel(job_id: str) -> None:
-    update_job(job_id, cancel_requested=1, message="Р—Р°РїСЂРѕС€РµРЅР° РѕСЃС‚Р°РЅРѕРІРєР°...")
+    update_job(job_id, cancel_requested=1, message="Запрошена остановка…")
 
 
 def is_cancel_requested(job_id: str) -> bool:
@@ -282,7 +282,18 @@ def set_setting(key: str, value: str) -> None:
 def recover_stale_jobs() -> None:
     with get_db() as conn:
         conn.execute(
-            "UPDATE jobs SET status = 'interrupted', message = 'РџСЂРµСЂРІР°РЅРѕ РїСЂРё Р·Р°РєСЂС‹С‚РёРё РїСЂРёР»РѕР¶РµРЅРёСЏ', "
+            "UPDATE jobs SET status = 'interrupted', message = 'Прервано при закрытии приложения', "
             "updated_at = ? WHERE status IN ('queued', 'running')",
             (now(),),
         )
+        conn.execute("UPDATE projects SET status = 'paused' WHERE status = 'processing'")
+
+
+def add_segment(project_id: str, start: float, end: float, title: str) -> dict[str, Any]:
+    segment_id = uuid.uuid4().hex[:12]
+    with get_db() as conn:
+        idx = conn.execute("SELECT COALESCE(MAX(idx), -1) + 1 FROM segments WHERE project_id = ?",
+                           (project_id,)).fetchone()[0]
+        conn.execute("INSERT INTO segments (id, project_id, idx, start, end, title) VALUES (?, ?, ?, ?, ?, ?)",
+                     (segment_id, project_id, idx, start, end, title))
+    return get_segment(segment_id)

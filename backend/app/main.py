@@ -20,7 +20,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Local AI Video Editor", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="LocalCut AI Studio", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

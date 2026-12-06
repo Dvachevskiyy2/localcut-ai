@@ -1,7 +1,7 @@
 ﻿import { useCallback, useEffect, useRef, useState } from "react";
 import SystemPanel from "./components/SystemPanel";
 import ProjectList from "./components/ProjectList";
-import ProjectView from "./components/ProjectView";
+import ProjectView from "./components/Studio";
 import UploadZone from "./components/UploadZone";
 import { api, uploadProject } from "./lib/api";
 import type {
@@ -21,6 +21,7 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [transcriptDirty, setTranscriptDirty] = useState(false);
   const [modelJob, setModelJob] = useState<Job | null>(null);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -120,11 +121,13 @@ export default function App() {
   }, [modelJobId, notify, refreshStatus]);
 
   const handleUpload = async (file: File, name: string) => {
+    if (transcriptDirty && !window.confirm("В тексте есть несохранённые правки. Перейти к новому видео и сбросить их?")) return;
+    setTranscriptDirty(false);
     setUploading(true);
     setUploadPercent(0);
     try {
       const data = await uploadProject(file, name, setUploadPercent);
-      notify("Видео загружено. Нажмите «Запустить обработку».");
+      notify("Видео загружено. Нажмите «Найти моменты».");
       await refreshProjects();
       setSelectedId(data.project.id);
     } catch (err) {
@@ -186,9 +189,9 @@ export default function App() {
     }
   };
 
-  const handleRenderSegment = async (id: string) => {
+  const handleRenderSegment = async (id: string, options?: ProcessOptions) => {
     try {
-      const res = await api.renderSegment(id);
+      const res = await api.renderSegment(id, options);
       setDetail((prev) => (prev ? { ...prev, job: res.job } : prev));
       notify("Рендер фрагмента запущен");
     } catch (err) {
@@ -217,6 +220,13 @@ export default function App() {
   };
 
   const ready = status?.ffmpeg.available && status?.dependencies.faster_whisper;
+  const selectProject = (id: string | null) => {
+    if (id === selectedId) return;
+    if (transcriptDirty && !window.confirm("Сбросить несохранённые правки текста и перейти?")) return;
+    setTranscriptDirty(false);
+    setSelectedId(id);
+    setDetail(null);
+  };
 
   return (
     <div className="app">
@@ -235,7 +245,7 @@ export default function App() {
           </div>
           <div>
             <h1>LocalCut AI</h1>
-            <span>локальный AI-видеоредактор</span>
+            <span>STUDIO · видео в короткие истории</span>
           </div>
         </div>
         <div className="status-chips">
@@ -276,13 +286,15 @@ export default function App() {
 
       <div className="layout">
         <aside className="sidebar">
+          <button className={`btn workspace-home ${!selectedId ? "active" : "ghost"}`} onClick={() => selectProject(null)}>Обзор и настройки</button>
           <UploadZone uploading={uploading} percent={uploadPercent} onUpload={handleUpload} />
-          <ProjectList projects={projects} selectedId={selectedId} onSelect={setSelectedId} />
+          <ProjectList projects={projects} selectedId={selectedId} onSelect={selectProject} />
         </aside>
 
         <main className="content">
           {detail ? (
             <ProjectView
+              key={detail.project.id}
               detail={detail}
               status={status}
               busy={busy}
@@ -291,6 +303,8 @@ export default function App() {
               onDelete={handleDelete}
               onSegmentUpdate={handleSegmentUpdate}
               onRenderSegment={handleRenderSegment}
+              onRefresh={async () => { if (selectedId) setDetail(await api.getProject(selectedId)); }}
+              onDirty={setTranscriptDirty}
             />
           ) : (
             <SystemPanel

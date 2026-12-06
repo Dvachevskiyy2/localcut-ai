@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any, Callable
 
@@ -17,7 +18,7 @@ USER_PROMPT = """Ниже транскрипция видео в формате 
 
 Выбери до {max_segments} лучших фрагментов для вертикальных роликов (Shorts/Reels/TikTok).
 Требования:
-- длительность каждого фрагмента от 10 до 60 секунд;
+- длительность каждого фрагмента от {min_duration} до {max_duration} секунд;
 - фрагменты не должны пересекаться;
 - каждый фрагмент — законченная мысль с началом и концом;
 - начало и конец указывай по индексам фраз из транскрипции.
@@ -26,6 +27,7 @@ USER_PROMPT = """Ниже транскрипция видео в формате 
 {{"clips": [{{"start_idx": 0, "end_idx": 4, "title": "Короткий заголовок", "reason": "Почему фрагмент цепляет", "score": 9}}]}}
 
 score — от 1 до 10.
+Редакторская задача: {goal}. Оцени начало, самостоятельность мысли и завершённость.
 
 Транскрипция:
 {transcript}
@@ -42,12 +44,12 @@ KEYWORDS = {
 
 
 def _ollama_chat(ollama_url: str, model: str, prompt: str, num_ctx: int,
-                 timeout: float = 300.0) -> str | None:
+                 timeout: float = 300.0, is_cancelled=lambda: False) -> str | None:
     import httpx
 
     payload = {
         "model": model,
-        "stream": False,
+        "stream": True,
         "format": "json",
         "keep_alive": "5m",
         "options": {
@@ -61,11 +63,21 @@ def _ollama_chat(ollama_url: str, model: str, prompt: str, num_ctx: int,
         ],
     }
     try:
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.post(f"{ollama_url.rstrip('/')}/api/chat", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            return (data.get("message") or {}).get("content")
+        with httpx.Client(timeout=httpx.Timeout(timeout, read=15)) as client:
+            with client.stream("POST", f"{ollama_url.rstrip('/')}/api/chat", json=payload) as resp:
+                resp.raise_for_status()
+                parts = []
+                for line in resp.iter_lines():
+                    if is_cancelled():
+                        raise CancelledError()
+                    if line:
+                        data = json.loads(line)
+                        if data.get("error"):
+                            return None
+                        parts.append((data.get("message") or {}).get("content", ""))
+                return "".join(parts)
+    except CancelledError:
+        raise
     except Exception:
         return None
 
@@ -107,7 +119,7 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _clip_from_llm(item: dict[str, Any], transcript: dict[str, Any]) -> dict[str, Any] | None:
+def _clip_from_llm(item: dict[str, Any], transcript: dict[str, Any], min_duration=10, max_duration=60) -> dict[str, Any] | None:
     segs = transcript.get("segments", [])
     if not segs:
         return None
@@ -122,39 +134,37 @@ def _clip_from_llm(item: dict[str, Any], transcript: dict[str, Any]) -> dict[str
             end = float(item.get("end", 0))
     except Exception:
         return None
-    if end <= start:
+    total = float(transcript.get("duration") or segs[-1]["end"])
+    start, end = max(0, start), min(total, end)
+    if not math.isfinite(start) or not math.isfinite(end) or end <= start:
         return None
     dur = end - start
-    if dur < 6:
+    if dur < min_duration or dur > max_duration:
         return None
-    if dur > 90:
-        end = start + 90
+    try:
+        score = float(item.get("score", 5) or 5)
+    except (ValueError, TypeError):
+        score = 5
+    score = min(10, max(1, score)) if math.isfinite(score) else 5
     return {
         "start": round(start, 2),
         "end": round(end, 2),
         "title": str(item.get("title") or "Интересный фрагмент")[:120],
         "reason": str(item.get("reason") or "")[:300],
-        "score": float(item.get("score", 5) or 5),
+        "score": score,
         "source": "llm",
     }
 
 
 def _dedupe(clips: list[dict[str, Any]], max_segments: int) -> list[dict[str, Any]]:
-    clips = sorted(clips, key=lambda c: (-c["score"], c["start"]))
+    remaining = list(clips)
     chosen: list[dict[str, Any]] = []
-    for clip in clips:
-        overlap = False
-        for other in chosen:
-            a0, a1 = clip["start"], clip["end"]
-            b0, b1 = other["start"], other["end"]
-            inter = max(0.0, min(a1, b1) - max(a0, b0))
-            if inter > 0.25 * min(a1 - a0, b1 - b0):
-                overlap = True
-                break
-        if not overlap:
-            chosen.append(clip)
-        if len(chosen) >= max_segments:
-            break
+    while remaining and len(chosen) < max_segments:
+        # Equal scores should cover the recording rather than favor its beginning.
+        clip = max(remaining, key=lambda c: (
+            c["score"], min((abs(c["start"] - p["start"]) for p in chosen), default=0), -c["start"]))
+        chosen.append(clip)
+        remaining = [c for c in remaining if c["end"] <= clip["start"] or c["start"] >= clip["end"]]
     return sorted(chosen, key=lambda c: c["start"])
 
 
@@ -190,54 +200,70 @@ def _merge_short(clips: list[dict[str, Any]], min_dur: float = 7.0,
     return clips
 
 
-def heuristic_analyze(transcript: dict[str, Any], max_segments: int) -> list[dict[str, Any]]:
+def heuristic_analyze(transcript: dict[str, Any], max_segments: int,
+                      min_duration: float = 10, max_duration: float = 60) -> list[dict[str, Any]]:
     segs = transcript.get("segments", [])
     if not segs:
         return []
-    total = float(transcript.get("duration") or segs[-1]["end"])
-
-    target = max(12.0, min(45.0, total / max(3, max_segments)))
+    target = min(max_duration, max(min_duration, 35))
     clips: list[dict[str, Any]] = []
-    bucket: list[dict[str, Any]] = []
-    bucket_start = float(segs[0]["start"])
-
-    def flush() -> None:
-        nonlocal bucket, bucket_start
-        if not bucket:
-            return
-        start = float(bucket[0]["start"])
-        end = float(bucket[-1]["end"])
-        if end - start >= 3:
-            text = " ".join(s.get("text", "") for s in bucket).lower()
-            score = 4.0
-            for kw, weight in KEYWORDS.items():
-                score += text.count(kw) * weight
-            score += 0.6 * (text.count("?") + text.count("!"))
-            if 8 <= end - start <= 60:
-                score += 1.5
-            if len(text) > 160:
-                score += 1.0
-            clips.append({
-                "start": round(start, 2),
-                "end": round(end, 2),
-                "title": (bucket[0].get("text") or "Фрагмент")[:70].strip(),
-                "reason": "Автоматический выбор по паузам и ключевым словам",
-                "score": round(min(10.0, score), 2),
-                "source": "heuristic",
-            })
+    for i, first in enumerate(segs):
+        start = float(first["start"])
         bucket = []
+        for phrase in segs[i:]:
+            length = float(phrase["end"]) - start
+            if length > max_duration:
+                break
+            bucket.append(phrase)
+            if length >= target and str(phrase.get("text", "")).rstrip().endswith((".", "!", "?")):
+                break
+        if not bucket:
+            continue
+        end = float(bucket[-1]["end"])
+        if end - start < min_duration:
+            continue
+        text = " ".join(s.get("text", "") for s in bucket).strip()
+        lower = text.lower()
+        hook = str(first.get("text", "")).lower()
+        keyword_score = min(2, sum(weight * 0.15 for kw, weight in KEYWORDS.items() if kw in lower))
+        strong_start = any(kw in hook for kw in ("почему", "как ", "ошиб", "секрет", "why", "how ", "never"))
+        complete = text.endswith((".", "!", "?"))
+        speech = sum(float(s["end"]) - float(s["start"]) for s in bucket) / max(1, end - start)
+        score = 3 + keyword_score + strong_start * 1.2 + complete * 1.2 + min(1, speech) * 0.8
+        reason = ["Отбор по тексту и паузам"]
+        if strong_start:
+            reason.append("вопрос или акцент в начале")
+        if complete:
+            reason.append("граница предложения в конце")
+        clips.append({"start": round(start, 2), "end": round(end, 2),
+                      "title": str(first.get("text") or "Фрагмент")[:70],
+                      "reason": "; ".join(reason), "score": round(score, 2), "source": "heuristic"})
+    return _dedupe(clips, max_segments)
 
-    prev_end = float(segs[0]["start"])
-    for seg in segs:
-        gap = float(seg["start"]) - prev_end
-        if bucket and (float(seg["end"]) - bucket_start > target or gap > 1.2):
-            flush()
-            bucket_start = float(seg["start"])
-        bucket.append(seg)
-        prev_end = float(seg["end"])
-    flush()
 
-    return _merge_short(_dedupe(clips, max_segments))
+def transcript_windows(transcript: dict[str, Any], max_chars: int = 4500) -> list[dict[str, Any]]:
+    """Cover every phrase, with a 60-second overlap for clips near boundaries."""
+    segments = transcript.get("segments", [])
+    windows = []
+    start = 0
+    while start < len(segments):
+        end, size = start, 0
+        while end < len(segments):
+            cost = len(str(segments[end].get("text", ""))) + 32
+            if end > start and size + cost > max_chars:
+                break
+            size += cost
+            end += 1
+        windows.append({**transcript, "segments": segments[start:end]})
+        if end == len(segments):
+            break
+        next_start = end
+        boundary = float(segments[end - 1]["end"]) - 60
+        minimum_next = start + max(1, (end - start) // 2)
+        while next_start > minimum_next and float(segments[next_start - 1]["start"]) >= boundary:
+            next_start -= 1
+        start = next_start
+    return windows
 
 
 def analyze_transcript(
@@ -252,44 +278,61 @@ def analyze_transcript(
     model = mode_conf.get("ollama_model", "qwen2.5:3b")
     clips: list[dict[str, Any]] = []
     method = "heuristic"
+    min_duration = float(mode_conf.get("min_duration", 10))
+    max_duration = float(mode_conf.get("max_duration", 60))
+    goals = {"general": "найти самые самостоятельные и интересные мысли", "tips": "найти практические советы и инструкции",
+             "stories": "найти истории с завязкой и результатом", "opinions": "найти яркие аргументированные мнения"}
 
     if use_llm:
-        on_progress(0.47, f"Анализ транскрипции через Ollama ({model})...")
-        prompt = USER_PROMPT.format(
-            max_segments=max_segments,
-            transcript=transcript_to_prompt(transcript),
-        )
-        content = _ollama_chat(
-            ollama_url, model, prompt,
-            int(mode_conf.get("ollama_num_ctx", 3072)),
-        )
-        if is_cancelled():
-            raise CancelledError()
-        if content:
-            data = _extract_json(content)
-            if data and isinstance(data.get("clips"), list):
-                for item in data["clips"]:
-                    if isinstance(item, dict):
-                        clip = _clip_from_llm(item, transcript)
-                        if clip:
-                            clips.append(clip)
-        if clips:
-            method = "llm"
-        unload_ollama_model(ollama_url, model)
+        ctx = int(mode_conf.get("ollama_num_ctx", 3072))
+        windows = transcript_windows(transcript, max_chars=max(1000, (ctx - 1000)))
+        llm_windows = 0
+        ollama_failed = False
+        try:
+            for index, window in enumerate(windows):
+                if is_cancelled():
+                    raise CancelledError()
+                on_progress(0.47 + 0.05 * index / max(1, len(windows)),
+                            f"Поиск моментов: часть {index + 1}/{len(windows)}")
+                prompt = USER_PROMPT.format(
+                    max_segments=min(max_segments, 5),
+                    min_duration=min_duration, max_duration=max_duration,
+                    goal=goals.get(mode_conf.get("analysis_goal", "general"), goals["general"]),
+                    transcript=transcript_to_prompt(window, max_chars=10**9),
+                )
+                content = None if ollama_failed else _ollama_chat(ollama_url, model, prompt, ctx, is_cancelled=is_cancelled)
+                if content is None:
+                    ollama_failed = True
+                data = _extract_json(content) if content else None
+                candidates = []
+                if data and isinstance(data.get("clips"), list):
+                    for item in data["clips"]:
+                        if isinstance(item, dict):
+                            clip = _clip_from_llm(item, window, min_duration, max_duration)
+                            if clip:
+                                candidates.append(clip)
+                if candidates:
+                    llm_windows += 1
+                else:
+                    candidates = heuristic_analyze(window, max_segments, min_duration, max_duration)
+                clips.extend(candidates)
+            method = "llm" if llm_windows == len(windows) and windows else "mixed" if llm_windows else "heuristic"
+        finally:
+            unload_ollama_model(ollama_url, model)
 
     if not clips:
         on_progress(0.5, "Ollama недоступна — используется локальный эвристический анализ")
-        clips = heuristic_analyze(transcript, max_segments)
+        clips = heuristic_analyze(transcript, max_segments, min_duration, max_duration)
 
     if is_cancelled():
         raise CancelledError()
 
-    clips = _merge_short(_dedupe(clips, max_segments))
+    clips = _dedupe(clips, max_segments)
     if not clips and transcript.get("segments"):
         segs = transcript["segments"]
         clips = [{
             "start": float(segs[0]["start"]),
-            "end": float(segs[min(len(segs) - 1, 8)]["end"]),
+            "end": min(float(segs[-1]["end"]), float(segs[0]["start"]) + max_duration),
             "title": "Фрагмент",
             "reason": "Резервный выбор",
             "score": 5,
