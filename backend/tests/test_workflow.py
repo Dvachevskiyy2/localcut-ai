@@ -175,6 +175,20 @@ class WorkflowTests(unittest.TestCase):
 
 
 class AnalyzerTests(unittest.TestCase):
+    def test_ollama_can_be_cancelled_while_waiting_for_first_token(self):
+        import asyncio
+        import httpx
+        real_client = httpx.AsyncClient
+        async def wait_for_model(request):
+            await asyncio.sleep(20)
+            return httpx.Response(200, json={})
+        started = time.monotonic()
+        with patch.object(httpx, "AsyncClient", side_effect=lambda **kwargs: real_client(transport=httpx.MockTransport(wait_for_model), **kwargs)):
+            with self.assertRaises(pipeline.Cancelled):
+                analyzer._ollama_chat("http://local", "model", "prompt", 2048,
+                                      is_cancelled=lambda: time.monotonic() - started > 0.1)
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_long_transcript_covers_tail_and_uses_global_times(self):
         phrases = [{"start": i * 5, "end": (i + 1) * 5, "text": f"Phrase {i}: " + "some words " * 20}
                    for i in range(160)]

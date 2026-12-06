@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import math
 import re
 from typing import Any, Callable
+from itertools import islice
 
 from .transcriber import CancelledError, transcript_to_prompt
 
@@ -62,20 +64,37 @@ def _ollama_chat(ollama_url: str, model: str, prompt: str, num_ctx: int,
             {"role": "user", "content": prompt},
         ],
     }
-    try:
-        with httpx.Client(timeout=httpx.Timeout(timeout, read=15)) as client:
-            with client.stream("POST", f"{ollama_url.rstrip('/')}/api/chat", json=payload) as resp:
+    async def request():
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream("POST", f"{ollama_url.rstrip('/')}/api/chat", json=payload) as resp:
                 resp.raise_for_status()
                 parts = []
-                for line in resp.iter_lines():
-                    if is_cancelled():
-                        raise CancelledError()
+                async for line in resp.aiter_lines():
                     if line:
                         data = json.loads(line)
                         if data.get("error"):
                             return None
                         parts.append((data.get("message") or {}).get("content", ""))
                 return "".join(parts)
+
+    async def cancellable_request():
+        task = asyncio.create_task(request())
+        deadline = asyncio.get_running_loop().time() + timeout
+        try:
+            while not task.done():
+                if is_cancelled():
+                    raise CancelledError()
+                if asyncio.get_running_loop().time() > deadline:
+                    return None
+                await asyncio.wait({task}, timeout=0.25)
+            return await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        return asyncio.run(cancellable_request())
     except CancelledError:
         raise
     except Exception:
@@ -168,38 +187,6 @@ def _dedupe(clips: list[dict[str, Any]], max_segments: int) -> list[dict[str, An
     return sorted(chosen, key=lambda c: c["start"])
 
 
-def _merge_short(clips: list[dict[str, Any]], min_dur: float = 7.0,
-                 max_gap: float = 2.5) -> list[dict[str, Any]]:
-    clips = [dict(c) for c in sorted(clips, key=lambda c: c["start"])]
-    i = 0
-    while i < len(clips):
-        clip = clips[i]
-        if clip["end"] - clip["start"] >= min_dur:
-            i += 1
-            continue
-        merged = False
-        if i + 1 < len(clips):
-            nxt = clips[i + 1]
-            if nxt["start"] - clip["end"] <= max_gap and nxt["end"] - clip["start"] <= 80:
-                clip["end"] = nxt["end"]
-                clip["score"] = max(clip["score"], nxt["score"])
-                if len(nxt.get("title", "")) > len(clip.get("title", "")):
-                    clip["title"] = nxt["title"]
-                del clips[i + 1]
-                merged = True
-        if not merged and i > 0:
-            prv = clips[i - 1]
-            if clip["start"] - prv["end"] <= max_gap and clip["end"] - prv["start"] <= 80:
-                prv["end"] = clip["end"]
-                prv["score"] = max(prv["score"], clip["score"])
-                del clips[i]
-                i = max(0, i - 1)
-                merged = True
-        if not merged:
-            i += 1
-    return clips
-
-
 def heuristic_analyze(transcript: dict[str, Any], max_segments: int,
                       min_duration: float = 10, max_duration: float = 60) -> list[dict[str, Any]]:
     segs = transcript.get("segments", [])
@@ -210,7 +197,7 @@ def heuristic_analyze(transcript: dict[str, Any], max_segments: int,
     for i, first in enumerate(segs):
         start = float(first["start"])
         bucket = []
-        for phrase in segs[i:]:
+        for phrase in islice(segs, i, None):
             length = float(phrase["end"]) - start
             if length > max_duration:
                 break

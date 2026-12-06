@@ -25,6 +25,8 @@ export default function App() {
   const [modelJob, setModelJob] = useState<Job | null>(null);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const pendingEdits = useRef(0);
+  const detailEpoch = useRef(0);
 
   const notify = useCallback((text: string, error = false) => {
     setToast({ text, error });
@@ -62,9 +64,10 @@ export default function App() {
     }
     let stopped = false;
     const load = async () => {
+      const epoch = detailEpoch.current;
       try {
         const data = await api.getProject(selectedId);
-        if (!stopped) setDetail(data);
+        if (!stopped && !pendingEdits.current && epoch === detailEpoch.current) setDetail(data);
       } catch (err) {
         if (!stopped) {
           setSelectedId(null);
@@ -177,6 +180,12 @@ export default function App() {
   };
 
   const handleSegmentUpdate = async (id: string, values: SegmentPatch) => {
+    const previous = detail?.segments.find(segment => segment.id === id);
+    pendingEdits.current += 1;
+    detailEpoch.current += 1;
+    setDetail(prev => prev ? { ...prev, segments: prev.segments.map(segment => segment.id === id ? {
+      ...segment, ...values, selected: values.selected === undefined ? segment.selected : Number(values.selected),
+    } : segment) } : prev);
     try {
       const updated = await api.updateSegment(id, values);
       setDetail((prev) =>
@@ -185,7 +194,11 @@ export default function App() {
           : prev,
       );
     } catch (err) {
+      if (previous) setDetail(prev => prev ? { ...prev, segments: prev.segments.map(segment => segment.id === id ? previous : segment) } : prev);
       notify((err as Error).message, true);
+    } finally {
+      pendingEdits.current -= 1;
+      detailEpoch.current += 1;
     }
   };
 
