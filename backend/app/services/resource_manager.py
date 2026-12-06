@@ -15,7 +15,6 @@ from . import ffmpeg_utils
 gpu_lock = threading.Lock()
 
 
-@lru_cache(maxsize=1)
 def get_gpu_info() -> dict[str, Any]:
     info: dict[str, Any] = {"available": False, "name": None, "vram_total_mb": 0,
                             "vram_free_mb": 0, "driver": None}

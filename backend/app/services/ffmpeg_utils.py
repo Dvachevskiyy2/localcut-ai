@@ -5,9 +5,12 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .transcriber import CancelledError
 
 _ffmpeg_path: str | None = None
 _ffprobe_path: str | None = None
@@ -71,15 +74,28 @@ def ffmpeg_available() -> bool:
     return find_ffmpeg() is not None
 
 
-def _run(cmd: list[str], cwd: str | None = None, timeout: int = 3600) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=timeout,
+def _run(cmd: list[str], cwd: str | None = None, timeout: int = 3600,
+         is_cancelled=None) -> subprocess.CompletedProcess:
+    process = subprocess.Popen(
+        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if is_cancelled and is_cancelled():
+                raise CancelledError()
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            try:
+                stdout, stderr = process.communicate(timeout=0.25)
+                return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
 
 
 def available_filters() -> set[str]:
@@ -188,17 +204,23 @@ def probe(path: str | Path) -> MediaInfo:
         return info
 
 
-def extract_audio(source: str | Path, target: str | Path) -> None:
+def extract_audio(source: str | Path, target: str | Path, is_cancelled=None) -> None:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("FFmpeg не найден. Запустите install.bat.")
-    proc = _run([
-        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
-        "-c:a", "pcm_s16le", str(target),
-    ])
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.decode("utf-8", "replace")[-2000:])
+    target = Path(target)
+    partial = target.with_name(target.stem + ".partial.wav")
+    try:
+        proc = _run([
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "pcm_s16le", str(partial),
+        ], is_cancelled=is_cancelled)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode("utf-8", "replace")[-2000:])
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _escape_filter_path(path: str) -> str:
@@ -264,17 +286,21 @@ def render_vertical_clip(
     fps: float = 0.0,
     frame_mode: str = "fit",
     progress_callback=None,
+    is_cancelled=None,
 ) -> str:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("FFmpeg не найден. Запустите install.bat.")
     duration = max(0.1, end - start)
     output = Path(output)
+    partial = output.with_name(output.stem + ".partial.mp4")
     workdir = Path(workdir)
     if frame_mode not in ("fit", "crop"):
         frame_mode = "fit"
 
     has_subtitles = bool(subtitle_name) and has_filter("subtitles")
+    if subtitle_name and not has_subtitles:
+        raise RuntimeError("В FFmpeg отсутствует фильтр субтитров. Выберите стиль «Без субтитров» или установите FFmpeg с libass.")
     tail_filters: list[str] = []
     if fps:
         tail_filters.append(f"fps={fps:.6f}")
@@ -328,28 +354,28 @@ def render_vertical_clip(
 
     encoders: list[list[str]] = []
     if nvenc and has_encoder("h264_nvenc"):
-        encoders.append(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-b:v", "0"])
+        preset, cq = {"high": ("p6", "18"), "fast": ("p2", "25")}.get(quality, ("p4", "21"))
+        encoders.append(["-c:v", "h264_nvenc", "-preset", preset, "-cq", cq, "-b:v", "0", "-pix_fmt", "yuv420p"])
     encoders.append(["-c:v", "libx264", *vq, "-pix_fmt", "yuv420p"])
 
     last_error = ""
-    for enc in encoders:
-        cmd = base + enc + [
-            "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
-            "-movflags", "+faststart", "-shortest", str(output),
-        ]
-        proc = subprocess.run(
-            cmd,
-            cwd=str(workdir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
-        if proc.returncode == 0 and output.exists() and output.stat().st_size > 0:
-            if progress_callback:
-                progress_callback(duration)
-            return str(output)
-        last_error = proc.stderr.decode("utf-8", "replace")[-3000:]
-    raise RuntimeError(f"FFmpeg не смог отрендерить фрагмент: {last_error}")
+    try:
+        for enc in encoders:
+            cmd = base + enc + [
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+                "-movflags", "+faststart", "-shortest", str(partial),
+            ]
+            proc = _run(cmd, cwd=str(workdir), timeout=7200, is_cancelled=is_cancelled)
+            info = probe(partial) if proc.returncode == 0 else None
+            if info and info.has_video and abs(info.duration - duration) <= max(0.75, duration * 0.05):
+                partial.replace(output)
+                if progress_callback:
+                    progress_callback(duration)
+                return str(output)
+            last_error = proc.stderr.decode("utf-8", "replace")[-3000:] or "Проверка выходного файла не пройдена"
+        raise RuntimeError(f"FFmpeg не смог отрендерить фрагмент: {last_error}")
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def make_thumbnail(source: str | Path, target: str | Path, at: float = 1.0) -> None:

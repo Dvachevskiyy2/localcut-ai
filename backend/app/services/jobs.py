@@ -29,6 +29,15 @@ class JobManager:
     def enqueue(self, job_id: str) -> None:
         self._queue.put(job_id)
 
+    def submit(self, job_type: str, project_id: str | None, payload: dict[str, Any]) -> dict[str, Any]:
+        # Check and insert under the same lock: simultaneous API requests cannot race.
+        with self._lock:
+            if db.list_active_jobs():
+                raise ValueError("Дождитесь завершения текущей задачи")
+            job = db.create_job(job_type, project_id, payload)
+            self.enqueue(job["id"])
+            return job
+
     def _loop(self) -> None:
         while True:
             job_id = self._queue.get()
@@ -54,10 +63,12 @@ class JobManager:
             db.update_project(job["project_id"], status="processing")
 
         try:
+            if db.is_cancel_requested(job_id):
+                raise pipeline.Cancelled()
             if job["type"] == "process":
                 result = pipeline.process_project(job_id, job["project_id"], payload)
             elif job["type"] == "render_segment":
-                result = pipeline.render_single_segment(job_id, payload.get("segment_id", ""))
+                result = pipeline.render_single_segment(job_id, payload.get("segment_id", ""), payload.get("options"))
             elif job["type"] == "whisper_download":
                 result = models_manager.download_whisper_model(
                     job_id, payload.get("model", "small")
@@ -71,7 +82,8 @@ class JobManager:
 
             db.update_job(
                 job_id, status="done", progress=1.0, stage="done",
-                message="Завершено", result_json=json.dumps(result, ensure_ascii=False, default=str),
+                message="Фрагменты готовы к проверке" if result.get("next") == "review" else "Завершено",
+                result_json=json.dumps(result, ensure_ascii=False, default=str),
             )
             if job.get("project_id") and job["type"] != "process":
                 db.update_project(job["project_id"], status="done")

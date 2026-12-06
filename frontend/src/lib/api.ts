@@ -6,6 +6,7 @@
   Segment,
   SegmentPatch,
   SystemStatus,
+  Transcript,
 } from "./types";
 
 const BASE = "";
@@ -41,6 +42,15 @@ export const api = {
   getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
   deleteProject: (id: string) =>
     request<{ deleted: string }>(`/api/projects/${id}`, { method: "DELETE" }),
+  transcript: (id: string) => request<Transcript>(`/api/projects/${id}/transcript`),
+  saveTranscript: (id: string, revision: string, lines: { index: number; text: string }[]) =>
+    request<Transcript>(`/api/projects/${id}/transcript`, {
+      method: "PATCH", body: JSON.stringify({ revision, lines }),
+    }),
+  createSegment: (id: string, start: number, end: number) =>
+    request<Segment>(`/api/projects/${id}/segments`, {
+      method: "POST", body: JSON.stringify({ start, end, title: "Мой фрагмент" }),
+    }),
   process: (id: string, options: ProcessOptions) =>
     request<{ job: Job; project_id: string }>(`/api/projects/${id}/process`, {
       method: "POST",
@@ -55,8 +65,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(values),
     }),
-  renderSegment: (id: string) =>
-    request<{ job: Job }>(`/api/segments/${id}/render`, { method: "POST" }),
+  renderSegment: (id: string, options?: ProcessOptions) =>
+    request<{ job: Job }>(`/api/segments/${id}/render`, { method: "POST", body: JSON.stringify(options ?? {}) }),
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
   downloadWhisper: (model: string) =>
     request<{ job: Job }>("/api/models/whisper", {

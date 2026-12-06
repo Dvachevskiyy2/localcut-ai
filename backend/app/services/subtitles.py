@@ -25,15 +25,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def _ass_time(seconds: float) -> str:
-    seconds = max(0.0, seconds)
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = seconds % 60
-    return f"{h}:{m:02d}:{s:05.2f}"
+    cs = max(0, round(seconds * 100))
+    h, cs = divmod(cs, 360000)
+    m, cs = divmod(cs, 6000)
+    s, cs = divmod(cs, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
 def _clean(text: str) -> str:
-    text = (text or "").replace("\n", " ").replace("{", "(").replace("}", ")")
+    text = (text or "").replace("\\", "/").replace("\n", " ").replace("{", "(").replace("}", ")")
     return text.strip()
 
 
@@ -49,7 +49,7 @@ def _collect_words(transcript: dict[str, Any], start: float, end: float) -> list
             for word in seg_words:
                 ws = float(word.get("start", seg_start))
                 we = float(word.get("end", ws + 0.25))
-                if we < start - 0.1 or ws > end + 0.1:
+                if we <= start or ws >= end:
                     continue
                 text = _clean(word.get("word", ""))
                 if text:
@@ -62,9 +62,11 @@ def _collect_words(transcript: dict[str, Any], start: float, end: float) -> list
             parts = text.split()
             if not parts:
                 continue
-            per = max(0.12, (seg_end - seg_start) / len(parts))
+            per = (seg_end - seg_start) / len(parts)
             for i, part in enumerate(parts):
                 ws = seg_start + i * per
+                if ws + per <= start or ws >= end:
+                    continue
                 words.append({"start": max(start, ws),
                               "end": min(end, ws + per), "text": part})
     words.sort(key=lambda w: w["start"])
@@ -98,6 +100,7 @@ def write_ass(
     font_size: int = 78,
     margin_v: int = 190,
     highlight_color: str = "&H0000D7FF",
+    karaoke: bool = True,
 ) -> Path:
     header = ASS_HEADER.replace("Fontsize, ", f"Fontsize, ")
     header = header.replace("Arial,78,&H00FFFFFF,&H0000D7FF", f"Arial,{font_size},&H00FFFFFF,{highlight_color}")
@@ -108,17 +111,17 @@ def write_ass(
     events: list[str] = []
     for line_idx, line in enumerate(lines):
         line_start = line[0]["start"]
-        line_end = line[-1]["end"] + 0.12
+        line_end = min(end, line[-1]["end"] + 0.12)
         if line_idx + 1 < len(lines):
             next_line_start = lines[line_idx + 1][0]["start"]
             if next_line_start > line_start:
                 line_end = min(line_end, max(line[-1]["end"], next_line_start - 0.02))
-        line_end = max(line_start + 0.08, line_end)
+        line_end = min(end, max(line_start + 0.01, line_end))
         parts: list[str] = []
         for i, word in enumerate(line):
             next_start = line[i + 1]["start"] if i + 1 < len(line) else line_end
             dur_cs = max(5, int(round((next_start - word["start"]) * 100)))
-            parts.append(f"{{\\k{dur_cs}}}{_clean(word['text'])}")
+            parts.append((f"{{\\k{dur_cs}}}" if karaoke else "") + _clean(word['text']))
         text = "{\\fad(70,70)}" + " ".join(parts)
         events.append(
             f"Dialogue: 0,{_ass_time(line_start - start)},{_ass_time(line_end - start)},"
@@ -135,19 +138,18 @@ def write_srt(transcript: dict[str, Any], start: float, end: float, target: Path
     blocks: list[str] = []
     for idx, line in enumerate(lines, 1):
         line_start = line[0]["start"] - start
-        line_end = line[-1]["end"] + 0.12 - start
+        line_end = min(end, line[-1]["end"] + 0.12) - start
         if idx < len(lines):
             next_line_start = lines[idx][0]["start"] - start
             if next_line_start > line_start:
                 line_end = min(line_end, max(line[-1]["end"] - start, next_line_start - 0.02))
-        line_end = max(line_start + 0.08, line_end)
+        line_end = min(end - start, max(line_start + 0.01, line_end))
 
         def fmt(t: float) -> str:
-            t = max(0.0, t)
-            h = int(t // 3600)
-            m = int((t % 3600) // 60)
-            s = int(t % 60)
-            ms = int(round((t - int(t)) * 1000))
+            total_ms = max(0, round(t * 1000))
+            h, total_ms = divmod(total_ms, 3600000)
+            m, total_ms = divmod(total_ms, 60000)
+            s, ms = divmod(total_ms, 1000)
             return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
         blocks.append(

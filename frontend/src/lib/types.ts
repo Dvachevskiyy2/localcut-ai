@@ -74,6 +74,7 @@ export interface Segment {
   face_x: number;
   output_path: string | null;
   output_url?: string;
+  subtitle_url?: string;
   status: string;
 }
 
@@ -82,17 +83,39 @@ export interface ProjectDetail {
   segments: Segment[];
   job: Job | null;
   source_url: string;
+  options?: ProcessOptions;
+  has_transcript?: boolean;
 }
 
 export interface ProcessOptions {
+  action?: "analyze" | "render" | "full";
   mode?: string;
   language?: string;
   max_segments?: number;
   reanalyze?: boolean;
+  retranscribe?: boolean;
   resume?: boolean;
   use_llm?: boolean;
   nvenc?: boolean;
   frame_mode?: string;
+  quality?: "high" | "balanced" | "fast";
+  subtitle_style?: "karaoke" | "minimal" | "none";
+  analysis_goal?: "general" | "tips" | "stories" | "opinions";
+  min_duration?: number;
+  max_duration?: number;
+}
+
+export interface TranscriptLine {
+  start: number;
+  end: number;
+  text: string;
+  words?: { start: number; end: number; word: string }[];
+}
+
+export interface Transcript {
+  revision: string;
+  language?: string;
+  segments: TranscriptLine[];
 }
 
 export interface SegmentPatch {

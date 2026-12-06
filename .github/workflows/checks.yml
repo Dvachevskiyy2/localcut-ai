@@ -1,0 +1,45 @@
+name: Studio checks
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install fastapi uvicorn python-multipart httpx psutil numpy imageio-ffmpeg
+          npm ci --prefix frontend
+      - name: Backend regression tests and real FFmpeg render
+        run: backend/.venv/bin/python -m unittest discover -s backend/tests -v
+      - name: Build studio
+        run: npm run build --prefix frontend
+      - name: Install browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Desktop and mobile workflow
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: Save browser screenshots and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-browser-results
+          path: frontend/test-results/

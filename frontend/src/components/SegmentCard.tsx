@@ -27,6 +27,7 @@ export default function SegmentCard({
   const [start, setStart] = useState(segment.start.toFixed(1));
   const [end, setEnd] = useState(segment.end.toFixed(1));
   const [title, setTitle] = useState(segment.title);
+  const [timeError, setTimeError] = useState("");
 
   useEffect(() => {
     setStart(segment.start.toFixed(1));
@@ -37,7 +38,10 @@ export default function SegmentCard({
   const commitTimes = () => {
     const s = Number(start);
     const e = Number(end);
-    if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 1) return;
+    if (!Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e - s < 1 || e - s > 180) {
+      setTimeError("Укажите границы фрагмента длительностью от 1 до 180 секунд."); return;
+    }
+    setTimeError("");
     if (Math.abs(s - segment.start) > 0.05 || Math.abs(e - segment.end) > 0.05) {
       onUpdate(segment.id, { start: s, end: e });
     }
@@ -52,6 +56,7 @@ export default function SegmentCard({
         <label className="segment-check">
           <input
             type="checkbox"
+            disabled={jobActive}
             checked={Boolean(segment.selected)}
             onChange={(e) => onUpdate(segment.id, { selected: e.target.checked })}
           />
@@ -59,6 +64,7 @@ export default function SegmentCard({
         </label>
         <input
           className="segment-title"
+          disabled={jobActive}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={() => {
@@ -77,6 +83,7 @@ export default function SegmentCard({
             Начало
             <input
               type="number"
+              disabled={jobActive}
               step="0.1"
               min="0"
               value={start}
@@ -89,6 +96,7 @@ export default function SegmentCard({
             Конец
             <input
               type="number"
+              disabled={jobActive}
               step="0.1"
               min="0"
               value={end}
@@ -107,6 +115,7 @@ export default function SegmentCard({
       </div>
 
       {segment.reason && <p className="segment-reason">{segment.reason}</p>}
+      {timeError && <p className="caption-warning" role="alert">{timeError}</p>}
 
       <div className="segment-footer">
         <span className="muted small">
